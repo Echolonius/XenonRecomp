@@ -2385,6 +2385,27 @@ bool Recompiler::Recompile(const Function& fn)
     println("__attribute__((alias(\"__imp__{}\"))) PPC_WEAK_FUNC({});", name, name);
 #endif
 
+    // Functions that change FPSCR rounding mode (mtfsf/mtfsfi) need FENV_ACCESS ON
+    // so optimizing compilers do not CSE/hoist FP ops across the mode change (#198).
+    bool modifiesRoundingMode = false;
+    for (size_t scan = base; scan < end; scan += 4)
+    {
+        ppc_insn scanInsn;
+        ppc::Disassemble(data + (scan - base) / 4, 4, scan, scanInsn);
+        if (scanInsn.opcode != nullptr && (scanInsn.opcode->id == PPC_INST_MTFSF || scanInsn.opcode->id == PPC_INST_MTFSFI))
+        {
+            modifiesRoundingMode = true;
+            break;
+        }
+    }
+
+    if (modifiesRoundingMode)
+    {
+        println("#if defined(__clang__) || defined(_MSC_VER)");
+        println("#pragma STDC FENV_ACCESS ON");
+        println("#endif");
+    }
+
     println("PPC_FUNC_IMPL(__imp__{}) {{", name);
     println("\tPPC_FUNC_PROLOGUE();");
 
@@ -2444,6 +2465,13 @@ bool Recompiler::Recompile(const Function& fn)
 #endif
 
     println("}}\n");
+
+    if (modifiesRoundingMode)
+    {
+        println("#if defined(__clang__) || defined(_MSC_VER)");
+        println("#pragma STDC FENV_ACCESS OFF");
+        println("#endif");
+    }
 
 #ifndef XENON_RECOMP_USE_ALIAS
     println("PPC_WEAK_FUNC({}) {{", name);
